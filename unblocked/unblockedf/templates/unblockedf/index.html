@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Unblocked Traffic Simulation</title>
+    <!-- Use Tailwind CSS for rapid styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1a1a2e;
+            color: #e0e0e0;
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+    <main class="w-full max-w-7xl bg-[#2a2a4a] rounded-xl shadow-2xl p-6 md:p-8 space-y-6">
+        <!-- Header Section -->
+        <header class="text-center">
+            <h1 class="text-4xl font-bold text-[#e0e0e0] drop-shadow-lg">Unblocked</h1>
+            <p class="text-xl text-[#b4b4d6] mt-2">Interactive Traffic Simulation for Decision Support</p>
+        </header>
+
+        <!-- Simulation Grid and Controls -->
+        <div class="flex flex-col lg:flex-row gap-6">
+            <!-- Simulation Canvas -->
+            <div class="flex-grow flex items-center justify-center bg-[#1a1a2e] p-2 rounded-xl border border-gray-700">
+                <canvas id="simulationCanvas" class="w-full aspect-square"></canvas>
+            </div>
+            
+            <!-- Controls and Information Panel -->
+            <div class="lg:w-1/3 bg-[#1e1e3a] p-5 rounded-xl space-y-5 border border-gray-700">
+                <h2 class="text-2xl font-semibold text-[#8a8aff]">Simulation Controls</h2>
+                
+                <!-- Play/Pause Button -->
+                <div class="flex items-center space-x-3">
+                    <button id="playPauseBtn" class="bg-[#6c6cff] text-white font-bold py-2 px-6 rounded-lg hover:bg-[#5a5aeb] transition duration-200 shadow-md">
+                        Play
+                    </button>
+                    <span id="statusText" class="text-lg text-green-400 font-medium">Paused</span>
+                </div>
+
+                <!-- Slider for Speed -->
+                <div>
+                    <label for="speedSlider" class="block text-sm font-medium text-[#b4b4d6]">Playback Speed</label>
+                    <input type="range" id="speedSlider" min="1" max="10" value="5" class="w-full h-2 bg-[#444] rounded-lg appearance-none cursor-pointer mt-2">
+                </div>
+
+                <!-- Simulation Info Display -->
+                <div>
+                    <h3 class="text-xl font-semibold text-[#8a8aff]">Simulation Info</h3>
+                    <p class="mt-2">Time Step: <span id="timeStep" class="font-bold text-white">0</span></p>
+                </div>
+
+                <!-- Congestion Legend -->
+                <div>
+                    <h3 class="text-xl font-semibold text-[#8a8aff]">Congestion Legend</h3>
+                    <div class="mt-2 space-y-1">
+                        <div class="flex items-center space-x-2">
+                            <span class="w-4 h-4 rounded-full bg-green-500"></span>
+                            <span>Low Congestion</span>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-4 h-4 rounded-full bg-yellow-500"></span>
+                            <span>Medium Congestion</span>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-4 h-4 rounded-full bg-red-500"></span>
+                            <span>High Congestion</span>
+                        </div>
+                        <div class="flex items-center space-x-2">
+                            <span class="w-4 h-4 rounded-full border-2 border-green-400"></span>
+                            <span>Traffic Flowing (Green Light)</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // Use a Django template tag to get the JSON data from the backend
+        const rawSimulationData = '{{ simulation_data|escapejs }}';
+        let simulationData;
+        try {
+            simulationData = JSON.parse(rawSimulationData);
+        } catch (e) {
+            console.error("Failed to parse simulation data:", e);
+            simulationData = { nodes: {}, history: [] };
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const canvas = document.getElementById('simulationCanvas');
+            const ctx = canvas.getContext('2d');
+            const playPauseBtn = document.getElementById('playPauseBtn');
+            const speedSlider = document.getElementById('speedSlider');
+            const statusText = document.getElementById('statusText');
+            const timeStepEl = document.getElementById('timeStep');
+
+            let animationFrameId;
+            let isPlaying = false;
+            let currentFrameIndex = 0;
+            let frameRate = 1000 / 10; // Default: 10 frames per second
+            let lastTimestamp = 0;
+
+            const roadWidth = 5;
+            const greenLightWidth = 2; // Extra width for the green light highlight
+
+            if (!simulationData || !simulationData.history || simulationData.history.length === 0) {
+                console.error("No simulation data received from the server.");
+                return;
+            }
+
+            const nodes = simulationData.nodes;
+            const history = simulationData.history;
+
+            // Determine the bounding box of the graph to scale it to the canvas
+            const allX = Object.values(nodes).map(n => n.x);
+            const allY = Object.values(nodes).map(n => n.y);
+            const minX = Math.min(...allX);
+            const maxX = Math.max(...allX);
+            const minY = Math.min(...allY);
+            const maxY = Math.max(...allY);
+
+            // A function to handle canvas resize and re-render
+            const renderFrame = () => {
+                const frame = history[currentFrameIndex];
+                if (!frame) return;
+
+                // Clear the canvas
+                ctx.fillStyle = '#1a1a2e';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Calculate scale factors
+                const padding = 20;
+                const canvasWidth = canvas.width - padding * 2;
+                const canvasHeight = canvas.height - padding * 2;
+                const scaleX = canvasWidth / (maxX - minX);
+                const scaleY = canvasHeight / (maxY - minY);
+                const scale = Math.min(scaleX, scaleY);
+
+                // Draw the road network (edges)
+                frame.edge_states.forEach(edge => {
+                    const startNode = nodes[edge.start_node];
+                    const endNode = nodes[edge.end_node];
+
+                    if (!startNode || !endNode) return;
+
+                    // Convert coordinates to canvas space
+                    const startX = (startNode.x - minX) * scale + padding;
+                    const startY = (startNode.y - minY) * scale + padding;
+                    const endX = (endNode.x - minX) * scale + padding;
+                    const endY = (endNode.y - minY) * scale + padding;
+
+                    // Determine color based on congestion
+                    let congestionColor;
+                    if (edge.congestion < 0.3) {
+                        congestionColor = 'rgb(34, 197, 94)'; // Green-500
+                    } else if (edge.congestion < 0.7) {
+                        congestionColor = 'rgb(234, 179, 8)'; // Yellow-500
+                    } else {
+                        congestionColor = 'rgb(239, 68, 68)'; // Red-500
+                    }
+
+                    // Draw the main road segment
+                    ctx.beginPath();
+                    ctx.moveTo(startX, startY);
+                    ctx.lineTo(endX, endY);
+                    ctx.lineWidth = roadWidth;
+                    ctx.strokeStyle = congestionColor;
+                    ctx.stroke();
+
+                    // If the light is green, draw a highlight
+                    if (edge.is_green) {
+                        ctx.beginPath();
+                        ctx.moveTo(startX, startY);
+                        ctx.lineTo(endX, endY);
+                        ctx.lineWidth = roadWidth + greenLightWidth;
+                        ctx.strokeStyle = 'rgba(102, 255, 102, 0.5)'; // A bright, semi-transparent green
+                        ctx.stroke();
+                    }
+                });
+            };
+
+            const resizeCanvas = () => {
+                const container = canvas.parentElement;
+                canvas.width = container.clientWidth;
+                canvas.height = container.clientHeight;
+                renderFrame();
+            };
+
+            // Main animation loop
+            function animate(timestamp) {
+                if (!isPlaying) return;
+
+                if (timestamp - lastTimestamp > frameRate) {
+                    lastTimestamp = timestamp;
+
+                    currentFrameIndex = (currentFrameIndex + 1) % history.length;
+                    renderFrame();
+
+                    // Update stats
+                    timeStepEl.textContent = history[currentFrameIndex].time;
+                }
+
+                animationFrameId = requestAnimationFrame(animate);
+            }
+
+            // Play/Pause button functionality
+            playPauseBtn.addEventListener('click', () => {
+                if (isPlaying) {
+                    isPlaying = false;
+                    playPauseBtn.textContent = 'Play';
+                    statusText.textContent = 'Paused';
+                    statusText.classList.remove('text-green-400');
+                    statusText.classList.add('text-red-400');
+                    cancelAnimationFrame(animationFrameId);
+                } else {
+                    isPlaying = true;
+                    playPauseBtn.textContent = 'Pause';
+                    statusText.textContent = 'Playing';
+                    statusText.classList.remove('text-red-400');
+                    statusText.classList.add('text-green-400');
+                    lastTimestamp = performance.now();
+                    animate(lastTimestamp);
+                }
+            });
+
+            // Speed slider functionality
+            speedSlider.addEventListener('input', (e) => {
+                const speed = e.target.value;
+                frameRate = 1000 / (speed * 2); // Adjust playback speed
+            });
+            
+            // Initial render and event listeners
+            resizeCanvas();
+            window.addEventListener('resize', resizeCanvas);
+        });
+    </script>
+</body>
+</html>
